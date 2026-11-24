@@ -849,8 +849,6 @@ dependencies = [
 [[package]]
 name = "hypercore"
 version = "0.17.0-alpha.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce1f29563ab91172fedee5906b09974533f6c8a16b8523cf53155b96d8457938"
 dependencies = [
  "async-broadcast",
  "blake2",
@@ -874,6 +872,7 @@ dependencies = [
  "random-access-storage",
  "sha2",
  "thiserror 1.0.63",
+ "tokio",
  "tracing",
 ]
 

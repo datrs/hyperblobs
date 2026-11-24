@@ -228,11 +228,11 @@ async fn ram_blobs() -> Result<Hyperblobs> {
 
 /// Every raw block in the Rust core, in order.
 async fn rust_core_blocks(blobs: &Hyperblobs) -> Result<Vec<Vec<u8>>> {
+    // Bounded by the length, as `js_core_blocks` is: a `get` past the end waits for the block.
     let mut out = vec![];
-    let mut index = 0;
-    while let Some(block) = blobs.core().get(index).await? {
-        out.push(block);
-        index += 1;
+    for index in 0..blobs.core().info().length {
+        let block = blobs.core().get(index).await?;
+        out.push(block.expect("a block below the length of a writable core is stored"));
     }
     Ok(out)
 }

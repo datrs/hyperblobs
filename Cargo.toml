@@ -31,3 +31,7 @@ serde_json = "1"
 version = "0.17.0-alpha.1"
 default-features = false
 features = ["sparse", "replication"]
+
+# The local core, for `Hypercore::get_with_options` (unreleased). Drop once it is released.
+[patch.crates-io]
+hypercore = { path = "../core" }

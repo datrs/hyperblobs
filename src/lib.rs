@@ -30,8 +30,8 @@ pub enum Error {
     #[error("Error from hypercore")]
     /// Error from hypercore
     HypercoreError(#[from] HypercoreError),
-    /// A block making up the blob is not present locally and could not be downloaded.
-    /// The equivalent of JS hyperblobs' `BLOCK_NOT_AVAILABLE`.
+    /// A block making up the blob is not present locally, and [`GetOptions::wait`] is `false`
+    /// so it was not downloaded. The equivalent of JS hyperblobs' `BLOCK_NOT_AVAILABLE`.
     #[error("Block [{0}] of the blob is not available")]
     BlockNotAvailable(u64),
     /// A block was shorter than the range being read requires it to be, so the read could make no
@@ -72,15 +72,24 @@ pub struct PutOptions {
 /// never resolves at all). Clamping keeps a read inside the blob it asked for. It is also the
 /// only option here, since [`GetBlob`] carries no `byte_offset`/`block_length` with which to
 /// describe anything beyond the blob.
-#[derive(Debug, Clone, Default, Builder)]
+#[derive(Debug, Clone, Builder)]
+#[builder(default)]
 pub struct GetOptions {
-    /// How long to wait for a block to download. If `None`, do not download.
-    /// NB: this default comes from JS, where `wait = true` but `timeout = 0`.
-    /// How is that different from just `wait = false`?
-    /// That combo seems like it has the effect of not returning the block when not local
-    /// but still sending out a request for the block, so it would get downloaded for later?
-    /// TODO experiment and explore js to figure this out
-    /// TODO not honored yet: `hypercore::Hypercore::get` has no wait/timeout parameter.
+    /// Wait for blocks that are not stored locally to be downloaded, the equivalent of JS's
+    /// `opts.wait`. A waiting read waits even while no peer is replicating the core yet, for one
+    /// to connect, so bound it with [`GetOptions::timeout`] if no connection is guaranteed.
+    ///
+    /// When `false`, a block that is not stored locally fails the read with
+    /// [`Error::BlockNotAvailable`] and nothing is requested from peers.
+    ///
+    /// Defaults to `true`, as in JS.
+    pub wait: bool,
+    /// How long to wait for *each* block before failing with
+    /// [`HypercoreError::Timeout`](hypercore::HypercoreError::Timeout), the equivalent of JS's
+    /// `opts.timeout`. As in JS, it bounds every block read rather than the read as a whole.
+    ///
+    /// `None` (the default) waits indefinitely. That is what JS's default `timeout: 0` means:
+    /// hypercore only arms a timer for a non-zero timeout.
     pub timeout: Option<Duration>,
     /// Relative byte offset within the blob to start reading at. Defaults to `0`.
     pub start: Option<u64>,
@@ -92,7 +101,27 @@ pub struct GetOptions {
     pub end: Option<u64>,
 }
 
+impl Default for GetOptions {
+    fn default() -> Self {
+        Self {
+            wait: true,
+            timeout: None,
+            start: None,
+            length: None,
+            end: None,
+        }
+    }
+}
+
 impl GetOptions {
+    /// The options for each hypercore block read.
+    fn block_options(&self) -> hypercore::GetOptions {
+        hypercore::GetOptions {
+            wait: self.wait,
+            timeout: self.timeout,
+        }
+    }
+
     /// Resolve these options against a blob of `byte_length` bytes into the half-open,
     /// blob-relative byte range `start..end` to read, clamped to the blob as described on
     /// [`GetOptions`].
@@ -266,6 +295,7 @@ impl Hyperblobs {
 
         let state = ReadState {
             core: &self.core,
+            block_options: opts.block_options(),
             seek: (start > 0).then_some(start),
             index: block_offset,
             offset: 0,
@@ -286,13 +316,9 @@ impl Hyperblobs {
             // range starts at byte zero, which needs no seek.
             let mut located = None;
             if let Some(start) = state.seek.take() {
-                let first = match state.core.get(state.index).await {
-                    Ok(Some(block)) => block,
-                    Ok(None) => {
-                        let index = state.index;
-                        return Some((Err(Error::BlockNotAvailable(index)), state.done()));
-                    }
-                    Err(e) => return Some((Err(Error::from(e)), state.done())),
+                let first = match state.read_block(state.index).await {
+                    Ok(block) => block,
+                    Err(e) => return Some((Err(e), state.done())),
                 };
                 let block_size = first.len() as u64;
                 if block_size == 0 {
@@ -311,10 +337,9 @@ impl Hyperblobs {
             let index = state.index;
             let block = match located {
                 Some(block) => block,
-                None => match state.core.get(index).await {
-                    Ok(Some(block)) => block,
-                    Ok(None) => return Some((Err(Error::BlockNotAvailable(index)), state.done())),
-                    Err(e) => return Some((Err(Error::from(e)), state.done())),
+                None => match state.read_block(index).await {
+                    Ok(block) => block,
+                    Err(e) => return Some((Err(e), state.done())),
                 },
             };
 
@@ -343,6 +368,8 @@ impl Hyperblobs {
 /// Cursor threaded through the stream [`Hyperblobs::read_stream`] returns.
 struct ReadState<'a> {
     core: &'a Hypercore,
+    /// How each block read waits, from [`GetOptions::wait`] and [`GetOptions::timeout`].
+    block_options: hypercore::GetOptions,
     /// Blob-relative offset of the range's first byte, until the block holding it has been
     /// located. `None` once located, and for a range starting at byte zero, which needs no seek.
     /// Locating costs a block read, so it happens on the stream's first poll rather than up front.
@@ -358,6 +385,15 @@ struct ReadState<'a> {
 }
 
 impl ReadState<'_> {
+    /// Read block `index`, waiting for it as [`ReadState::block_options`] says. Only a read
+    /// that does not wait can find nothing, which is [`Error::BlockNotAvailable`].
+    async fn read_block(&self, index: u64) -> Result<Vec<u8>> {
+        self.core
+            .get_with_options(index, self.block_options.clone())
+            .await?
+            .ok_or(Error::BlockNotAvailable(index))
+    }
+
     /// Mark the range as fully consumed, so the stream terminates on the next poll.
     fn done(mut self) -> Self {
         self.read = self.len;
@@ -578,7 +614,11 @@ mod tests {
             block_offset: id.block_offset + 100,
             byte_length: 8,
         };
-        let mut stream = std::pin::pin!(blobs.read_stream(&missing, &Default::default()));
+        let local_only = GetOptions {
+            wait: false,
+            ..Default::default()
+        };
+        let mut stream = std::pin::pin!(blobs.read_stream(&missing, &local_only));
 
         let first = stream.next().await.expect("a chunk is yielded");
         assert!(
@@ -590,11 +630,61 @@ mod tests {
 
         // A range starting past byte zero has to read the blob's first block in order to seek, so
         // it reports that block missing rather than the one it was aiming for.
-        let res = blobs.get(&missing, &opts(Some(5), None, None)).await;
+        let local_only_from_byte_5 = GetOptions {
+            wait: false,
+            ..opts(Some(5), None, None)
+        };
+        let res = blobs.get(&missing, &local_only_from_byte_5).await;
         assert!(
             matches!(res, Err(Error::BlockNotAvailable(100))),
             "expected BlockNotAvailable(100), got {res:?}"
         );
+        Ok(())
+    }
+
+    /// By default a read waits for a missing block, as in JS, so `timeout` is what bounds it.
+    #[tokio::test]
+    async fn read_of_a_missing_block_waits_until_timeout() -> Result<()> {
+        let blobs = ram_blobs(4).await;
+        let id = blobs.put(b"abcdefgh", &Default::default()).await?;
+        let missing = GetBlob {
+            block_offset: id.block_offset + 100,
+            byte_length: 8,
+        };
+        let with_timeout = GetOptions {
+            timeout: Some(Duration::from_millis(50)),
+            ..Default::default()
+        };
+        let res = tokio::time::timeout(Duration::from_secs(5), blobs.get(&missing, &with_timeout))
+            .await
+            .expect("GetOptions::timeout did not fire");
+        assert!(
+            matches!(
+                res,
+                Err(Error::HypercoreError(HypercoreError::Timeout { .. }))
+            ),
+            "expected a hypercore Timeout, got {res:?}"
+        );
+        Ok(())
+    }
+
+    /// A waiting read resolves once the missing block is appended.
+    #[tokio::test]
+    async fn read_waits_for_a_block_appended_later() -> Result<()> {
+        let blobs = ram_blobs(4).await;
+        let id = blobs.put(b"abcd", &Default::default()).await?;
+        let next = GetBlob {
+            block_offset: id.block_offset + 1,
+            byte_length: 4,
+        };
+        let append_later = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            blobs.put(b"efgh", &Default::default()).await.unwrap();
+        };
+        let wait_for_it = GetOptions::default();
+        let read = tokio::time::timeout(Duration::from_secs(5), blobs.get(&next, &wait_for_it));
+        let (res, ()) = tokio::join!(read, append_later);
+        assert_eq!(res.expect("timed out")?, b"efgh");
         Ok(())
     }
 
