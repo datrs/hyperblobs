@@ -301,6 +301,10 @@ impl Hyperblobs {
             offset: 0,
             read: 0,
             len: end - start,
+            blob_block_offset: block_offset,
+            range_start: start,
+            prefetch_wanted: opts.wait,
+            _prefetch: None,
         };
 
         futures_lite::stream::unfold(state, |mut state| async move {
@@ -315,12 +319,14 @@ impl Hyperblobs {
             // written at, whatever this store is configured with now. Skipped entirely when the
             // range starts at byte zero, which needs no seek.
             let mut located = None;
+            let mut blob_block_size = None;
             if let Some(start) = state.seek.take() {
                 let first = match state.read_block(state.index).await {
                     Ok(block) => block,
                     Err(e) => return Some((Err(e), state.done())),
                 };
                 let block_size = first.len() as u64;
+                blob_block_size = Some(block_size);
                 if block_size == 0 {
                     let index = state.index;
                     return Some((Err(Error::ShortBlock(index)), state.done()));
@@ -342,6 +348,11 @@ impl Hyperblobs {
                     Err(e) => return Some((Err(e), state.done())),
                 },
             };
+            if state.prefetch_wanted {
+                state.prefetch_wanted = false;
+                // Without a seek, this is the blob's first block, which has the blob's size.
+                state.prefetch_rest_of_range(blob_block_size.unwrap_or(block.len() as u64));
+            }
 
             let offset = state.offset as usize;
             let remaining = (state.len - state.read) as usize;
@@ -382,6 +393,17 @@ struct ReadState<'a> {
     read: u64,
     /// Total bytes to yield.
     len: u64,
+    /// The blob's first block.
+    blob_block_offset: u64,
+    /// Blob-relative offset of the range's first byte.
+    range_start: u64,
+    /// Whether to download the range's blocks ahead of reading them, from
+    /// [`GetOptions::wait`], once the first block read says the blob's block size.
+    prefetch_wanted: bool,
+    /// Downloads the rest of the range's blocks while the stream reads them one at a time, as
+    /// JS's `BlobReadStream` does with `core.download({ start, end, linear: true })`. Dropping
+    /// the stream drops this, which cancels the download.
+    _prefetch: Option<hypercore::replication::Download>,
 }
 
 impl ReadState<'_> {
@@ -392,6 +414,20 @@ impl ReadState<'_> {
             .get_with_options(index, self.block_options.clone())
             .await?
             .ok_or(Error::BlockNotAvailable(index))
+    }
+
+    /// Start downloading the blocks after [`ReadState::index`] that the range still needs.
+    /// `blob_block_size` is the size the blob was chunked at: the length of its first block.
+    fn prefetch_rest_of_range(&mut self, blob_block_size: u64) {
+        if blob_block_size == 0 || self.len == 0 {
+            return;
+        }
+        let last_byte = self.range_start + self.len - 1;
+        let end_exclusive = self.blob_block_offset + last_byte / blob_block_size + 1;
+        let next = self.index + 1;
+        if next < end_exclusive {
+            self._prefetch = Some(self.core.download(next..end_exclusive));
+        }
     }
 
     /// Mark the range as fully consumed, so the stream terminates on the next poll.

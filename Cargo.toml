@@ -26,12 +26,15 @@ tokio = { version = "1.37.0", features = ["full"] }
 [dev-dependencies]
 rusty_nodejs_repl = { version = "0.4.0", features = ["integration_utils"] }
 serde_json = "1"
+tokio-util = { version = "0.7", features = ["compat"] }
+uint24le_framing = "0.2.0"
 
 [dependencies.hypercore]
 version = "0.17.0-alpha.1"
 default-features = false
 features = ["sparse", "replication"]
 
-# The local core, for `Hypercore::get_with_options` (unreleased). Drop once it is released.
+# The local core, for `Hypercore::get_with_options` and `Hypercore::download` (unreleased).
+# Drop once it is released.
 [patch.crates-io]
 hypercore = { path = "../core" }
