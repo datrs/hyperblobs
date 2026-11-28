@@ -32,7 +32,7 @@ uint24le_framing = "0.2.0"
 [dependencies.hypercore]
 version = "0.17.0-alpha.1"
 default-features = false
-features = ["sparse", "replication"]
+features = ["sparse"]
 
 # The local core, for `Hypercore::get_with_options` and `Hypercore::download` (unreleased).
 # Drop once it is released.
