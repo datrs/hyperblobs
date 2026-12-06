@@ -743,12 +743,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "037711b3d59c33004d3856fbdc83b99d4ff37a24768fa1be9ce3538a1cde4393"
 
 [[package]]
-name = "futures-timer"
-version = "3.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f288b0a4f20f9a56b5d1da57e2227c661b7b16168e2f72365f57b63326e29b24"
-
-[[package]]
 name = "futures-util"
 version = "0.3.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -843,7 +837,6 @@ dependencies = [
  "derive_builder",
  "futures-lite 2.6.1",
  "hypercore",
- "hypercore_handshake",
  "rusty_nodejs_repl",
  "serde",
  "serde_json",
@@ -856,7 +849,9 @@ dependencies = [
 
 [[package]]
 name = "hypercore"
-version = "0.17.0-alpha.1"
+version = "0.17.0-alpha.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "700f46dc0ac86e8062b0475403c3830f28f358546bc9ce839a5e1640d729aec1"
 dependencies = [
  "async-broadcast",
  "blake2",
@@ -866,7 +861,6 @@ dependencies = [
  "ed25519-dalek",
  "flat-tree 6.0.0",
  "futures",
- "futures-lite 2.6.1",
  "getrandom 0.2.15",
  "hypercore-protocol",
  "hypercore_handshake",
@@ -887,9 +881,9 @@ dependencies = [
 
 [[package]]
 name = "hypercore-protocol"
-version = "0.7.2"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac63d6bdb715a1698f9fb70990fa0ce0a9b7c82bd2e2852b19d3fdc26dc6ed9d"
+checksum = "70611a75e251506d73be28d93791b4546c749b117d0a056d4334d78117982c4e"
 dependencies = [
  "async-channel 1.9.0",
  "blake2",
@@ -898,7 +892,6 @@ dependencies = [
  "curve25519-dalek",
  "futures",
  "futures-lite 1.13.0",
- "futures-timer",
  "getrandom 0.3.4",
  "hex",
  "hypercore_handshake",
@@ -913,9 +906,9 @@ dependencies = [
 
 [[package]]
 name = "hypercore_handshake"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "584a9b35a5a4c98ba23537d0b79962004c76f6088042343b5a716d4e00668e3a"
+checksum = "db5eda2749138a171db97d4a530e652058f04abb9201ea306b0421d20460efb7"
 dependencies = [
  "blake2",
  "crypto_secretstream",
@@ -1018,16 +1011,6 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
-
-[[package]]
-name = "lock_api"
-version = "0.4.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07af8b9cdd281b7915f413fa73f29ebd5d55d0d3f0155584dade1ff18cea1b17"
-dependencies = [
- "autocfg",
- "scopeguard",
-]
 
 [[package]]
 name = "log"
@@ -1140,33 +1123,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
 
 [[package]]
-name = "parking_lot"
-version = "0.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1bf18183cf54e8d6059647fc3063646a1801cf30896933ec2311622cc4b9a27"
-dependencies = [
- "lock_api",
- "parking_lot_core",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.9.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e401f977ab385c9e4e3ab30627d6f26d00e2c73eef317493c4ec6d468726cf8"
-dependencies = [
- "cfg-if",
- "libc",
- "redox_syscall",
- "smallvec",
- "windows-targets",
-]
-
-[[package]]
 name = "pin-project-lite"
-version = "0.2.14"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bda66fc9667c18cb2758a2ac84d1167245054bcf85d5d1aaa6923f45801bdd02"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -1300,11 +1260,10 @@ dependencies = [
 
 [[package]]
 name = "random-access-disk"
-version = "4.0.0-alpha"
+version = "4.1.0-alpha"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88165f174791b61ca47f7d2e48388761890eb23f6d68bb5659e1a902f32776dc"
+checksum = "e44ccfc54c1113eb3cbb484d7b2d2b7ed6fa9066a59014071d08d2f840226105"
 dependencies = [
- "async-lock",
  "libc",
  "mkdirp",
  "random-access-storage",
@@ -1341,15 +1300,6 @@ dependencies = [
  "itertools",
  "num-integer",
  "num-traits",
-]
-
-[[package]]
-name = "redox_syscall"
-version = "0.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0884ad60e090bf1345b93da0a5de8923c93884cd03f40dfcfddd3b4bee661853"
-dependencies = [
- "bitflags",
 ]
 
 [[package]]
@@ -1435,12 +1385,6 @@ dependencies = [
  "tracing-subscriber",
  "tracing-tree",
 ]
-
-[[package]]
-name = "scopeguard"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "semver"
@@ -1715,9 +1659,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
- "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

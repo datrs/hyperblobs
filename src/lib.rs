@@ -18,7 +18,6 @@ use std::time::Duration;
 use derive_builder::Builder;
 use futures_lite::{Stream, StreamExt};
 use hypercore::{Hypercore, HypercoreError};
-use hypercore_handshake::CipherTrait;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -85,7 +84,7 @@ pub struct GetOptions {
     /// Defaults to `true`, as in JS.
     pub wait: bool,
     /// How long to wait for *each* block before failing with
-    /// [`HypercoreError::Timeout`](hypercore::HypercoreError::Timeout), the equivalent of JS's
+    /// [`hypercore::HypercoreError::Timeout`], the equivalent of JS's
     /// `opts.timeout`. As in JS, it bounds every block read rather than the read as a whole.
     ///
     /// `None` (the default) waits indefinitely. That is what JS's default `timeout: 0` means:
@@ -202,7 +201,8 @@ impl Hyperblobs {
     /// The [`Hypercore`] the blobs are stored in, the equivalent of JS's `blobs.core`.
     ///
     /// Blobs are stored back to back as plain blocks, so this is how you get at the raw blocks a
-    /// blob is made of, or at the core's key in order to replicate it.
+    /// blob is made of. It is also how you replicate the store: `blobs.core().replicate(stream)`,
+    /// then poll the returned [`Replicator`](hypercore::replication::Replicator).
     pub fn core(&self) -> &Hypercore {
         &self.core
     }
@@ -215,12 +215,6 @@ impl Hyperblobs {
     /// written at from the blob itself, so one store reads back blobs written at any block size.
     pub fn block_size(&self) -> u64 {
         self.block_size
-    }
-
-    /// Add a replication stream for the underlying Hypercore.
-    pub async fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<()> {
-        tokio::spawn(self.core.replicate(stream));
-        Ok(())
     }
 
     /// Insert a blob into the store, chunked at [`PutOptions::block_size`] or, failing that, the

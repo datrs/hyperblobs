@@ -15,16 +15,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `hypercore` bumped to `0.17.0-alpha.2`, which uses `hypercore_handshake` 0.7.
 - `GetOptions::timeout` is now honored, bounding each block read with
   `HypercoreError::Timeout`. `None` waits indefinitely, which is what JS's default
   `timeout: 0` means.
 - A read waits for blocks that are not stored locally, even before any peer is replicating,
-  as in JS. Only a read with `wait: false` fails with `Error::BlockNotAvailable`. Needs
-  hypercore's unreleased `Hypercore::get_with_options`, patched in from a local checkout for
-  now.
+  as in JS. Only a read with `wait: false` fails with `Error::BlockNotAvailable`. Uses
+  hypercore 0.17.0-alpha.2's `Hypercore::get_with_options`.
+- No longer depends on `hypercore_handshake` directly; use hypercore's re-export,
+  `hypercore::hypercore_handshake`. `tokio` is now only a dev-dependency.
+- `Hyperblobs::read_stream` prefetches the rest of its range once the first block says the
+  blob's block size, as JS's `BlobReadStream` does, so a stream reads a window of blocks at a
+  time instead of one round trip per block. The download is held for the stream's lifetime.
+  Nothing is prefetched with `wait: false`.
+- Clippy now lints the public API too (`avoid-breaking-exported-api = false` in `.clippy.toml`).
 
 ### Removed
 
+- `Hyperblobs::add_stream`, which spawned the replicator onto tokio where the caller could not
+  poll, drop or see the errors of it. Replicate through the core instead:
+  `blobs.core().replicate(stream)`, and poll the returned `Replicator`.
 
 
 ## [0.1.1] - 2026-11-06

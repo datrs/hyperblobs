@@ -4,10 +4,12 @@ use std::time::Duration;
 
 use futures_lite::StreamExt;
 use hyperblobs::{GetOptions, Hyperblobs, HyperblobsBuilder, PutOptions};
-use hypercore::{HypercoreBuilder, PartialKeypair, Storage};
-use hypercore_handshake::{
-    state_machine::{hc_specific::generate_keypair, SecStream},
-    Cipher, CipherTrait,
+use hypercore::{
+    hypercore_handshake::{
+        state_machine::{hc_specific::generate_keypair, SecStream},
+        Cipher, CipherTrait,
+    },
+    HypercoreBuilder, PartialKeypair, Storage,
 };
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use uint24le_framing::Uint24LELengthPrefixedFraming;
@@ -55,8 +57,9 @@ async fn writer_and_replicating_reader() -> (Hyperblobs, Hyperblobs) {
         .core(reader_core)
         .build()
         .unwrap();
-    writer.add_stream(writer_stream).await.unwrap();
-    reader.add_stream(reader_stream).await.unwrap();
+    // Spawned only because these tests have no loop of their own to poll the replicators from.
+    tokio::spawn(writer.core().replicate(writer_stream));
+    tokio::spawn(reader.core().replicate(reader_stream));
     (writer, reader)
 }
 
