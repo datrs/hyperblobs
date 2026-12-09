@@ -14,6 +14,8 @@ categories = [
 ]
 
 [dependencies]
+# Held by writes, so a streamed blob's blocks are contiguous. Fair, so no writer starves.
+async-lock = "3"
 derive_builder = "0.20.1"
 futures-lite = "2.1.0"
 thiserror = "1.0.63"

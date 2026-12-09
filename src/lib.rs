@@ -1,9 +1,31 @@
 /*!
-Store binary blobs with hypercore. Inspired by the [JavaScript implementation](https://github.com/holepunchto/hyperblobs).
+A peer-to-peer blob store built on a [`Hypercore`]: the Rust implementation of the
+[JavaScript `hyperblobs`](https://github.com/holepunchto/hyperblobs), reading and writing the same
+layout. Blobs are stored back to back in the core as blocks, and each is found again by the
+[`PutBlob`] id its put returns. Replicate the core and peers can read the blobs.
+
 ```rust
-# println!("This line not shown in the blocks");
-println!("This line is");
+use hyperblobs::{GetOptions, HyperblobsBuilder, PutOptions};
+use hypercore::{HypercoreBuilder, Storage};
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let core = HypercoreBuilder::new(Storage::new_memory().await?).build().await?;
+let blobs = HyperblobsBuilder::default().core(core).build()?;
+
+let id = blobs.put(b"hello world", &PutOptions::default()).await?;
+assert_eq!(blobs.get(&id, &GetOptions::default()).await?, b"hello world");
+
+// A byte range of it
+let range = GetOptions { start: Some(6), length: Some(5), ..Default::default() };
+assert_eq!(blobs.get(&id, &range).await?, b"world");
+# Ok(())
+# }
 ```
+
+For a blob too large to hold in memory, [`Hyperblobs::put_reader`] stores it from any
+[`AsyncRead`] (a file, say) a few blocks at a time, and [`Hyperblobs::read_stream`] reads it back
+as a stream.
 */
 #![warn(
     missing_debug_implementations,
@@ -16,14 +38,18 @@ println!("This line is");
 use std::time::Duration;
 
 use derive_builder::Builder;
-use futures_lite::{Stream, StreamExt};
+use futures_lite::{AsyncRead, AsyncReadExt, Stream, StreamExt};
 use hypercore::{Hypercore, HypercoreError};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 const DEFAULT_BLOCK_SIZE: u64 = 64 * 1024;
+/// How many blocks [`Hyperblobs::put_reader`] appends to the core at a time: 1 MiB at the default
+/// block size, which bounds what a streamed blob holds in memory.
+const BLOCKS_PER_APPEND: usize = 16;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 /// Errors for [`Hyperblobs`].
 pub enum Error {
     #[error("Error from hypercore")]
@@ -40,6 +66,10 @@ pub enum Error {
     /// from the inside.
     #[error("Block [{0}] of the blob is shorter than expected")]
     ShortBlock(u64),
+    /// Reading the bytes given to [`Hyperblobs::put_reader`] failed. The blocks appended before the
+    /// failure stay in the core, belonging to no blob.
+    #[error("could not read the blob being put: {0}")]
+    Read(#[source] std::io::Error),
 }
 type Result<T> = std::result::Result<T, Error>;
 
@@ -176,25 +206,27 @@ impl From<&PutBlob> for GetBlob {
     }
 }
 
-// this is dumb
+/// So [`Hyperblobs::get`] and [`Hyperblobs::read_stream`], which take `impl Into<GetBlob>`, accept
+/// a `&GetBlob` as well as a `GetBlob` or a `&PutBlob`.
 impl From<&GetBlob> for GetBlob {
     fn from(value: &GetBlob) -> Self {
         value.clone()
     }
 }
 
-#[allow(missing_docs)]
+/// A blob store in a [`Hypercore`]. Build one with [`HyperblobsBuilder`], giving it the core.
 #[derive(Debug, Builder)]
-/// Blob store for hypercore
 pub struct Hyperblobs {
-    /// The block size that will be used when storing blobs
+    /// The size blobs are chunked into blocks at, unless [`PutOptions::block_size`] says
+    /// otherwise. Defaults to 64 KiB.
     #[builder(default = "DEFAULT_BLOCK_SIZE")]
     block_size: u64,
+    /// The core the blobs are stored in. To write, it must be writable.
     core: Hypercore,
-}
-
-impl HyperblobsBuilder {
-    //fn storage(&mut self, store: Storage)
+    /// Held by each put for its duration, so another put's blocks cannot land between a blob's
+    /// own. Reads never take it: a blob is only read by its id, which exists once its put is done.
+    #[builder(setter(skip), default)]
+    write_lock: async_lock::Mutex<()>,
 }
 
 impl Hyperblobs {
@@ -203,6 +235,9 @@ impl Hyperblobs {
     /// Blobs are stored back to back as plain blocks, so this is how you get at the raw blocks a
     /// blob is made of. It is also how you replicate the store: `blobs.core().replicate(stream)`,
     /// then poll the returned [`Replicator`](hypercore::replication::Replicator).
+    ///
+    /// Append to it only through the puts here: they wait for each other so each blob's blocks are
+    /// contiguous, and a block appended to the core directly could land inside a blob being put.
     pub fn core(&self) -> &Hypercore {
         &self.core
     }
@@ -218,28 +253,60 @@ impl Hyperblobs {
     }
 
     /// Insert a blob into the store, chunked at [`PutOptions::block_size`] or, failing that, the
-    /// store's own [`Hyperblobs::block_size`].
-    #[instrument]
+    /// store's own [`Hyperblobs::block_size`]. [`Hyperblobs::put_reader`] of `blob`.
+    #[instrument(skip(blob), fields(blob_len = blob.len()))]
     pub async fn put(&self, blob: &[u8], opts: &PutOptions) -> Result<PutBlob> {
+        self.put_reader(blob, opts).await
+    }
+
+    /// Insert the blob `reader` yields, read to its end, chunked as [`Hyperblobs::put`] chunks.
+    /// Only 16 blocks are held in memory at a time, so a blob of any size can be
+    /// stored from a file. The equivalent of JS's `createWriteStream`.
+    ///
+    /// Puts wait for each other, so each blob's blocks are contiguous; reads do not wait. Every
+    /// block but the last is exactly the block size, which [`Hyperblobs::read_stream`] relies on.
+    ///
+    /// # Errors
+    /// [`Error::Read`] if reading fails, and [`Error::HypercoreError`] if appending does. Either
+    /// leaves the blocks appended before it in the core, belonging to no blob, so give this a
+    /// source that will not fail part way (a complete file rather than a download) where that
+    /// matters.
+    pub async fn put_reader(
+        &self,
+        mut reader: impl AsyncRead + Unpin,
+        opts: &PutOptions,
+    ) -> Result<PutBlob> {
         // As in JS, a `block_size` of zero means "unset" rather than a division by zero.
         let block_size = opts
             .block_size
             .filter(|b| *b > 0)
-            .unwrap_or(self.block_size);
-        let blocks: Vec<Vec<u8>> = blob.chunks(block_size as usize).map(Vec::from).collect();
-
-        let byte_length = blob.len() as u64;
-        let block_length = blocks.len() as u64;
-
-        let res = self.core.append_batch(&blocks).await?;
-
-        let out = PutBlob {
-            byte_offset: res.byte_length - byte_length,
-            block_offset: res.length - block_length,
-            block_length,
-            byte_length,
-        };
-        Ok(out)
+            .unwrap_or(self.block_size) as usize;
+        let _writing = self.write_lock.lock().await;
+        let start = self.core.info();
+        let mut batch: Vec<Vec<u8>> = Vec::with_capacity(BLOCKS_PER_APPEND);
+        loop {
+            let block = read_block(&mut reader, block_size)
+                .await
+                .map_err(Error::Read)?;
+            let reached_the_end = block.len() < block_size;
+            if !block.is_empty() {
+                batch.push(block);
+            }
+            if batch.len() == BLOCKS_PER_APPEND || (reached_the_end && !batch.is_empty()) {
+                self.core.append_batch(&batch).await?;
+                batch.clear();
+            }
+            if reached_the_end {
+                break;
+            }
+        }
+        let end = self.core.info();
+        Ok(PutBlob {
+            byte_offset: start.byte_length,
+            block_offset: start.length,
+            block_length: end.length - start.length,
+            byte_length: end.byte_length - start.byte_length,
+        })
     }
 
     /// Get a blob, or the byte range of it selected by `opts`, from the store.
@@ -429,6 +496,24 @@ impl ReadState<'_> {
         self.read = self.len;
         self
     }
+}
+
+/// Up to `block_size` bytes from `reader`: exactly that many unless it reaches its end first.
+async fn read_block(
+    reader: &mut (impl AsyncRead + Unpin),
+    block_size: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut block = vec![0; block_size];
+    let mut filled = 0;
+    while filled < block_size {
+        let read = reader.read(&mut block[filled..]).await?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    block.truncate(filled);
+    Ok(block)
 }
 
 #[cfg(test)]
@@ -758,6 +843,143 @@ mod tests {
 
     /// The same store can hold blobs chunked at different sizes, and reads back each one at the
     /// size it was written at. This is JS's per-put `blockSize`.
+    /// Yields its bytes a few at a time, each read returning `Pending` first, as a slow file or
+    /// socket would; fails with `fail_after` bytes read, if set.
+    struct TrickleReader {
+        bytes: Vec<u8>,
+        at: usize,
+        bytes_per_read: usize,
+        ready: bool,
+        fail_after: Option<usize>,
+    }
+
+    impl TrickleReader {
+        fn new(bytes: &[u8], bytes_per_read: usize) -> Self {
+            Self {
+                bytes: bytes.to_vec(),
+                at: 0,
+                bytes_per_read,
+                ready: false,
+                fail_after: None,
+            }
+        }
+    }
+
+    impl AsyncRead for TrickleReader {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+            buffer: &mut [u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if !self.ready {
+                self.ready = true;
+                context.waker().wake_by_ref();
+                return std::task::Poll::Pending;
+            }
+            self.ready = false;
+            if self
+                .fail_after
+                .is_some_and(|fail_after| self.at >= fail_after)
+            {
+                return std::task::Poll::Ready(Err(std::io::Error::other("the disk went away")));
+            }
+            let end = (self.at + self.bytes_per_read)
+                .min(self.bytes.len())
+                .min(self.at + buffer.len());
+            let read = end - self.at;
+            buffer[..read].copy_from_slice(&self.bytes[self.at..end]);
+            self.at = end;
+            std::task::Poll::Ready(Ok(read))
+        }
+    }
+
+    /// Reads arrive in pieces of any size, but blocks are cut at exactly the block size, so range
+    /// reads, which find a byte by assuming that, still land on it.
+    #[tokio::test]
+    async fn put_reader_cuts_exact_blocks_from_reads_of_any_size() -> Result<()> {
+        let blobs = ram_blobs(4).await;
+        let data: Vec<u8> = (0..=99).collect();
+        let id = blobs
+            .put_reader(TrickleReader::new(&data, 3), &Default::default())
+            .await?;
+        assert_eq!((id.block_length, id.byte_length), (25, 100));
+        for index in 0..id.block_length {
+            assert_eq!(
+                blobs
+                    .core()
+                    .get(id.block_offset + index)
+                    .await?
+                    .unwrap()
+                    .len(),
+                4
+            );
+        }
+        assert_eq!(blobs.get(&id, &Default::default()).await?, data);
+        assert_eq!(
+            blobs.get(&id, &opts(Some(37), Some(5), None)).await?,
+            data[37..42]
+        );
+        Ok(())
+    }
+
+    /// More blocks than one append takes, and a length that is not a whole number of blocks.
+    #[tokio::test]
+    async fn put_reader_appends_a_large_blob_in_batches() -> Result<()> {
+        let blobs = ram_blobs(2).await;
+        let data: Vec<u8> = (0..(BLOCKS_PER_APPEND * 2 * 3 + 1))
+            .map(|n| n as u8)
+            .collect();
+        let id = blobs.put_reader(&data[..], &Default::default()).await?;
+        assert_eq!(id.block_length as usize, BLOCKS_PER_APPEND * 3 + 1);
+        assert_eq!(blobs.get(&id, &Default::default()).await?, data);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn put_reader_of_nothing_is_an_empty_blob() -> Result<()> {
+        let blobs = ram_blobs(4).await;
+        blobs.put(b"before", &Default::default()).await?;
+        let id = blobs.put_reader(&b""[..], &Default::default()).await?;
+        assert_eq!((id.block_length, id.byte_length), (0, 0));
+        assert_eq!((id.block_offset, id.byte_offset), (2, 6));
+        Ok(())
+    }
+
+    /// A put started while a slow one is under way waits for it, so neither blob's blocks are
+    /// split by the other's.
+    #[tokio::test]
+    async fn puts_wait_for_each_other_so_blobs_stay_contiguous() -> Result<()> {
+        let blobs = ram_blobs(2).await;
+        let slow: Vec<u8> = (0..40).collect();
+        let options = PutOptions::default();
+        let (slow_id, quick_id) = tokio::join!(
+            blobs.put_reader(TrickleReader::new(&slow, 1), &options),
+            async {
+                tokio::task::yield_now().await;
+                blobs.put(b"quick!", &options).await
+            },
+        );
+        let (slow_id, quick_id) = (slow_id?, quick_id?);
+        assert_eq!(blobs.get(&slow_id, &Default::default()).await?, slow);
+        assert_eq!(blobs.get(&quick_id, &Default::default()).await?, b"quick!");
+        assert_eq!(
+            quick_id.block_offset, slow_id.block_length,
+            "after the slow one"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_is_an_error() {
+        let blobs = ram_blobs(4).await;
+        let mut reader = TrickleReader::new(&[7; 20], 4);
+        reader.fail_after = Some(8);
+        assert!(matches!(
+            blobs.put_reader(reader, &Default::default()).await,
+            Err(Error::Read(_))
+        ));
+    }
+
     #[tokio::test]
     async fn put_honors_a_per_blob_block_size() -> Result<()> {
         let blobs = ram_blobs(10).await;

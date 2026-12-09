@@ -11,7 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Hyperblobs::put_reader`: store a blob read from any `AsyncRead`, holding at most 16 blocks in
+  memory, so a blob of any size can be stored from a file. The equivalent of JS's
+  `createWriteStream`. Every block but the last is exactly the block size, as `put` makes them.
+- `Error::Read`, for a failed read in `put_reader`.
+
 ### Changed
+
+- Puts wait for each other (an `async-lock` mutex), so a blob's blocks are always contiguous even
+  when puts run concurrently; reads never wait. `put` is now `put_reader` of the slice.
+- New dependency: `async-lock`.
+- `Error` is `#[non_exhaustive]`, so later variants are not breaking changes. A `match` on it
+  needs a `_` arm.
 
 ### Fixed
 

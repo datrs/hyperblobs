@@ -3,7 +3,7 @@
 A peer-to-peer blob store built on Hypercore. Rust implementation of the [JavaScript version](https://github.com/holepunchto/hyperblobs).
 
 ```
-$ cargo add hyperblobs hypercore@0.17.0-alpha.1
+$ cargo add hyperblobs hypercore@0.17.0-alpha.2
 ```
 
 # Usage
@@ -38,7 +38,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Use `Hyperblobs::read_stream` to stream a large blob instead of loading it into memory.
+For a blob too large to hold in memory, `Hyperblobs::put_reader` stores it from any `AsyncRead`
+(a file, say) a few blocks at a time, and `Hyperblobs::read_stream` reads it back as a stream.
 
 # Releasing
 
