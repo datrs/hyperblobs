@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Removed
+
+
+
+## [0.3.0] - 2026-12-15
+
+### Added
+
 - `Hyperblobs::put_reader`: store a blob read from any `AsyncRead`, holding at most 16 blocks in
   memory, so a blob of any size can be stored from a file. The equivalent of JS's
   `createWriteStream`. Every block but the last is exactly the block size, as `put` makes them.
@@ -69,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 <!-- next-url -->
-[Unreleased]: https://github.com/cowlicks/hyperblobs/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/cowlicks/hyperblobs/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/cowlicks/hyperblobs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/cowlicks/hyperblobs/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/cowlicks/hyperblobs/compare/v0.1.0...v0.1.1
