@@ -9,7 +9,7 @@ use hypercore::{
         state_machine::{hc_specific::generate_keypair, SecStream},
         Cipher, CipherTrait,
     },
-    HypercoreBuilder, PartialKeypair, Storage,
+    HypercoreBuilder, Storage,
 };
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use uint24le_framing::Uint24LELengthPrefixedFraming;
@@ -40,10 +40,7 @@ async fn writer_and_replicating_reader() -> (Hyperblobs, Hyperblobs) {
         .await
         .unwrap();
     let reader_core = HypercoreBuilder::new(Storage::new_memory().await.unwrap())
-        .key_pair(PartialKeypair {
-            public: writer_core.key_pair().public,
-            secret: None,
-        })
+        .key(writer_core.key())
         .build()
         .await
         .unwrap();

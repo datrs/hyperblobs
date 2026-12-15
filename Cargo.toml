@@ -33,3 +33,9 @@ uint24le_framing = "0.2.1"
 version = "0.17.0-alpha.3"
 default-features = false
 features = ["sparse"]
+
+# Unreleased: manifests, and cores made from just their key.
+[patch.crates-io]
+hypercore = { path = "../core" }
+hypercore-protocol = { path = "../protocol" }
+hypercore_schema = { path = "../schema" }

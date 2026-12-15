@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Uses the `hypercore` that supports JS hypercore 11's manifests, so blobs can be read from a core
+  whose key is its manifest's hash.
+
 ### Fixed
 
 ### Removed
