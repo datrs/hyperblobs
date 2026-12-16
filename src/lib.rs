@@ -35,6 +35,8 @@ as a stream.
     non_local_definitions
 )]
 
+mod block_map;
+
 use std::time::Duration;
 
 use derive_builder::Builder;
@@ -70,6 +72,10 @@ pub enum Error {
     /// failure stay in the core, belonging to no blob.
     #[error("could not read the blob being put: {0}")]
     Read(#[source] std::io::Error),
+    /// The blob is stored as a list of its blocks, see [`PutBlob::block_map`], which is not one this
+    /// can read.
+    #[error("the blob's block map is invalid: {0}")]
+    InvalidBlockMap(&'static str),
 }
 type Result<T> = std::result::Result<T, Error>;
 
@@ -180,6 +186,12 @@ pub struct PutBlob {
     pub block_length: u64,
     /// length of put data in bytes
     pub byte_length: u64,
+    /// The blocks described here are not the blob but a list of the blocks that make it up, and
+    /// [`PutBlob::byte_length`] is that list's length. JS writes these with `dedup: true`, so that
+    /// versions of a blob share blocks. They are read like any other blob; puts here never make
+    /// them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_map: bool,
 }
 
 /// Arguments for getting a blob
@@ -187,21 +199,27 @@ pub struct PutBlob {
 pub struct GetBlob {
     /// starting block of the putted data
     pub block_offset: u64,
-    /// Number of bytes to get
+    /// Number of bytes to get. Not used if there is a block map, which has the blob's length.
     pub byte_length: u64,
+    /// How many blocks from `block_offset` on are the blob's block map, see
+    /// [`PutBlob::block_map`]. `None` if they are the blob itself.
+    pub block_map_length: Option<u64>,
 }
 
 impl From<&PutBlob> for GetBlob {
     fn from(
         &PutBlob {
             block_offset,
+            block_length,
             byte_length,
+            block_map,
             ..
         }: &PutBlob,
     ) -> Self {
         Self {
             block_offset,
             byte_length,
+            block_map_length: block_map.then_some(block_length),
         }
     }
 }
@@ -306,6 +324,7 @@ impl Hyperblobs {
             block_offset: start.length,
             block_length: end.length - start.length,
             byte_length: end.byte_length - start.byte_length,
+            block_map: false,
         })
     }
 
@@ -351,12 +370,31 @@ impl Hyperblobs {
         let GetBlob {
             block_offset,
             byte_length,
+            block_map_length,
         } = id.into();
+        match block_map_length {
+            Some(length) => {
+                let map_blocks = block_offset..block_offset.saturating_add(length);
+                block_map::read_stream(&self.core, map_blocks, opts.clone()).boxed()
+            }
+            None => self
+                .read_contiguous_stream(block_offset, byte_length, opts)
+                .boxed(),
+        }
+    }
+
+    /// [`Hyperblobs::read_stream`] of a blob whose blocks follow each other from `block_offset`.
+    fn read_contiguous_stream(
+        &self,
+        block_offset: u64,
+        byte_length: u64,
+        opts: &GetOptions,
+    ) -> impl Stream<Item = Result<Vec<u8>>> + '_ {
         let (start, end) = opts.range(byte_length);
 
         let state = ReadState {
             core: &self.core,
-            block_options: opts.block_options(),
+            options: opts.clone(),
             seek: (start > 0).then_some(start),
             index: block_offset,
             offset: 0,
@@ -382,7 +420,7 @@ impl Hyperblobs {
             let mut located = None;
             let mut blob_block_size = None;
             if let Some(start) = state.seek.take() {
-                let first = match state.read_block(state.index).await {
+                let first = match read_core_block(state.core, state.index, &state.options).await {
                     Ok(block) => block,
                     Err(e) => return Some((Err(e), state.done())),
                 };
@@ -404,7 +442,7 @@ impl Hyperblobs {
             let index = state.index;
             let block = match located {
                 Some(block) => block,
-                None => match state.read_block(index).await {
+                None => match read_core_block(state.core, index, &state.options).await {
                     Ok(block) => block,
                     Err(e) => return Some((Err(e), state.done())),
                 },
@@ -440,8 +478,8 @@ impl Hyperblobs {
 /// Cursor threaded through the stream [`Hyperblobs::read_stream`] returns.
 struct ReadState<'a> {
     core: &'a Hypercore,
-    /// How each block read waits, from [`GetOptions::wait`] and [`GetOptions::timeout`].
-    block_options: hypercore::GetOptions,
+    /// Says how each block read waits.
+    options: GetOptions,
     /// Blob-relative offset of the range's first byte, until the block holding it has been
     /// located. `None` once located, and for a range starting at byte zero, which needs no seek.
     /// Locating costs a block read, so it happens on the stream's first poll rather than up front.
@@ -468,15 +506,6 @@ struct ReadState<'a> {
 }
 
 impl ReadState<'_> {
-    /// Read block `index`, waiting for it as [`ReadState::block_options`] says. Only a read
-    /// that does not wait can find nothing, which is [`Error::BlockNotAvailable`].
-    async fn read_block(&self, index: u64) -> Result<Vec<u8>> {
-        self.core
-            .get_with_options(index, self.block_options.clone())
-            .await?
-            .ok_or(Error::BlockNotAvailable(index))
-    }
-
     /// Start downloading the blocks after [`ReadState::index`] that the range still needs.
     /// `blob_block_size` is the size the blob was chunked at: the length of its first block.
     fn prefetch_rest_of_range(&mut self, blob_block_size: u64) {
@@ -496,6 +525,14 @@ impl ReadState<'_> {
         self.read = self.len;
         self
     }
+}
+
+/// Read block `index` of `core`, waiting for it as `options` says. Only a read that does not wait can
+/// find nothing, which is [`Error::BlockNotAvailable`].
+async fn read_core_block(core: &Hypercore, index: u64, options: &GetOptions) -> Result<Vec<u8>> {
+    core.get_with_options(index, options.block_options())
+        .await?
+        .ok_or(Error::BlockNotAvailable(index))
 }
 
 /// Up to `block_size` bytes from `reader`: exactly that many unless it reaches its end first.
@@ -551,6 +588,7 @@ mod tests {
                 &GetBlob {
                     block_offset: 0,
                     byte_length: 5,
+                    block_map_length: None,
                 },
                 &Default::default(),
             )
@@ -728,6 +766,7 @@ mod tests {
         let missing = GetBlob {
             block_offset: id.block_offset + 100,
             byte_length: 8,
+            block_map_length: None,
         };
         let local_only = GetOptions {
             wait: false,
@@ -765,6 +804,7 @@ mod tests {
         let missing = GetBlob {
             block_offset: id.block_offset + 100,
             byte_length: 8,
+            block_map_length: None,
         };
         let with_timeout = GetOptions {
             timeout: Some(Duration::from_millis(50)),
@@ -791,6 +831,7 @@ mod tests {
         let next = GetBlob {
             block_offset: id.block_offset + 1,
             byte_length: 4,
+            block_map_length: None,
         };
         let append_later = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1041,6 +1082,7 @@ mod tests {
         let id = GetBlob {
             block_offset: 0,
             byte_length: 20,
+            block_map_length: None,
         };
 
         // Byte 13 lands in block 1 at offset 3, but block 1 holds only 2 bytes.
@@ -1058,6 +1100,7 @@ mod tests {
         let id = GetBlob {
             block_offset: 0,
             byte_length: 10,
+            block_map_length: None,
         };
         let res = blobs.get(&id, &opts(Some(1), None, None)).await;
         assert!(

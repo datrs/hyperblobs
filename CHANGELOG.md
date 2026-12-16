@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Blobs that JS stored with `dedup: true` can be read. `PutBlob::block_map` marks them, and
+  `GetBlob::block_map_length` says where their list of blocks is.
+- `Error::InvalidBlockMap`, for such a list that cannot be read.
+
 ### Changed
 
 - Uses the `hypercore` that supports JS hypercore 11's manifests, so blobs can be read from a core

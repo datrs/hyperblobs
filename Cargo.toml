@@ -16,6 +16,8 @@ categories = [
 [dependencies]
 # Held by writes, so a streamed blob's blocks are contiguous. Fair, so no writer starves.
 async-lock = "3"
+# Decodes block maps, as hypercore does its messages.
+compact-encoding = "2.3.0"
 derive_builder = "0.20.2"
 futures-lite = "2.7.0"
 thiserror = "2.0.21"
