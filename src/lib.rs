@@ -37,11 +37,11 @@ as a stream.
 
 mod block_map;
 
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 
 use derive_builder::Builder;
 use futures_lite::{AsyncRead, AsyncReadExt, Stream, StreamExt};
-use hypercore::{Hypercore, HypercoreError};
+use hypercore::{replication::Download, Hypercore, HypercoreError};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -383,6 +383,42 @@ impl Hyperblobs {
         }
     }
 
+    /// Wait until every block of `blobs` is stored locally, fetching those that are not from peers,
+    /// so that the blobs can be read without a connection.
+    ///
+    /// Fetching lasts as long as the returned future, and blocks that arrived before it is dropped
+    /// are kept. Like [`Hyperblobs::get`], it waits for a peer that has the blocks, and something
+    /// must poll the connection.
+    pub async fn download(&self, blobs: impl IntoIterator<Item = &PutBlob>) -> Result<()> {
+        let mut blocks = vec![];
+        let mut block_maps = vec![];
+        for blob in blobs {
+            let own_blocks = blob.block_offset..blob.block_offset.saturating_add(blob.block_length);
+            if blob.block_map {
+                block_maps.push(own_blocks.clone());
+            }
+            blocks.push(own_blocks);
+        }
+        // All at once, so that reading a map does not hold up the rest.
+        let mut downloads = self.start_downloads(blocks);
+        let mut mapped_blocks = vec![];
+        for block_map in block_maps {
+            mapped_blocks.extend(block_map::mapped_blocks(&self.core, block_map).await?);
+        }
+        downloads.extend(self.start_downloads(mapped_blocks));
+        for download in &downloads {
+            download.done().await?;
+        }
+        Ok(())
+    }
+
+    fn start_downloads(&self, blocks: Vec<Range<u64>>) -> Vec<Download> {
+        merge_ranges(blocks)
+            .into_iter()
+            .map(|range| self.core.download(range))
+            .collect()
+    }
+
     /// [`Hyperblobs::read_stream`] of a blob whose blocks follow each other from `block_offset`.
     fn read_contiguous_stream(
         &self,
@@ -475,6 +511,21 @@ impl Hyperblobs {
     }
 }
 
+/// The fewest ranges that cover the same blocks as `ranges`. Peers look through every range being
+/// downloaded for each block they request, and blobs stored one after the other need only one.
+fn merge_ranges(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    ranges.retain(|range| !range.is_empty());
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<u64>> = vec![];
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
 /// Cursor threaded through the stream [`Hyperblobs::read_stream`] returns.
 struct ReadState<'a> {
     core: &'a Hypercore,
@@ -502,7 +553,7 @@ struct ReadState<'a> {
     /// Downloads the rest of the range's blocks while the stream reads them one at a time, as
     /// JS's `BlobReadStream` does with `core.download({ start, end, linear: true })`. Dropping
     /// the stream drops this, which cancels the download.
-    _prefetch: Option<hypercore::replication::Download>,
+    _prefetch: Option<Download>,
 }
 
 impl ReadState<'_> {
@@ -568,6 +619,15 @@ mod tests {
             .core(core)
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn merges_ranges_that_touch_or_overlap() {
+        assert_eq!(
+            merge_ranges(vec![8..9, 3..5, 0..2, 5..6, 10..10, 1..3, 3..4]),
+            [0..6, 8..9]
+        );
+        assert_eq!(merge_ranges(vec![]), []);
     }
 
     #[tokio::test]

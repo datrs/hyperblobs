@@ -142,3 +142,24 @@ async fn read_stream_without_waiting_does_not_prefetch() {
     let downloaded: Vec<u64> = (0..10).filter(|&i| reader.core().has(i)).collect();
     assert_eq!(downloaded, vec![0]);
 }
+
+/// Once it is done every block is stored, and none but those of the blobs asked for.
+#[tokio::test]
+async fn download_fetches_whole_blobs_and_nothing_else() {
+    let (writer, reader) = writer_and_replicating_reader().await;
+    let mut ids = vec![];
+    for _ in 0..4 {
+        // 10 blocks each.
+        ids.push(writer.put(&[0; 40], &PutOptions::default()).await.unwrap());
+    }
+
+    let download = reader.download([&ids[3], &ids[1]]);
+    tokio::time::timeout(Duration::from_secs(5), download)
+        .await
+        .expect("the download should finish")
+        .unwrap();
+    for index in 0..40 {
+        let is_wanted = (10..20).contains(&index) || index >= 30;
+        assert_eq!(reader.core().has(index), is_wanted, "block {index}");
+    }
+}

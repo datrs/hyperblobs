@@ -74,6 +74,17 @@ fn chunks_in_range(blocks: &[MappedBlock], options: &GetOptions) -> Result<Vec<C
     Ok(chunks)
 }
 
+/// The blocks that the map in `map_blocks` lists, waiting for the map if it is not stored locally.
+pub(crate) async fn mapped_blocks(
+    core: &Hypercore,
+    map_blocks: Range<u64>,
+) -> Result<impl Iterator<Item = Range<u64>>> {
+    let blocks = read_block_map(core, map_blocks, &GetOptions::default()).await?;
+    Ok(blocks
+        .into_iter()
+        .map(|MappedBlock { index, .. }| index..index.saturating_add(1)))
+}
+
 async fn read_block_map(
     core: &Hypercore,
     map_blocks: Range<u64>,
