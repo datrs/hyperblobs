@@ -152,7 +152,7 @@ impl GetOptions {
     /// The options for each hypercore block read.
     fn block_options(&self) -> hypercore::GetOptions {
         hypercore::GetOptions {
-            wait: self.wait,
+            wait: Some(self.wait),
             timeout: self.timeout,
         }
     }
